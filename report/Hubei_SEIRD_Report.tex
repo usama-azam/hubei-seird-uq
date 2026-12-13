@@ -1,0 +1,408 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.3cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+\emergencystretch=4em
+
+% ---------- MATLAB-like listing (no string detection, so ' and .' are safe)
+\lstdefinelanguage{mlab}{
+  morekeywords={function,end,for,if,else,elseif,switch,case,otherwise,try,catch,parfor,return,error},
+  sensitive=true,
+  morecomment=[l]{\%}
+}
+\lstset{
+  language=mlab,
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\color{blue!60!black}\bfseries,
+  commentstyle=\color{green!40!black}\itshape,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=5pt,
+  breaklines=true,
+  breakatwhitespace=false,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  frame=single,
+  rulecolor=\color{gray!50},
+  tabsize=4
+}
+
+\newcommand{\Rzero}{\mathcal{R}_0}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\bth}{\boldsymbol{\theta}}
+
+\title{\textbf{SEIRD Model of COVID-19 in Hubei:\\ Parameter Estimation and Monte Carlo Uncertainty Quantification}}
+\author{Usama Azam}
+\date{14 December 2026}
+
+\graphicspath{{../figures/}}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+This report documents a deterministic SEIRD model with demography (recruitment and natural death) fitted to the Hubei COVID-19 data. The four epidemiological parameters $\beta,\sigma,\gamma,\delta$ are estimated by weighted nonlinear least squares, using active cases and cumulative deaths together, while all initial conditions and demographic parameters are fixed. Uncertainty is quantified by a Monte Carlo block bootstrap with $500$ replicates. All equations, fixed values, estimated values, algorithm settings and the complete MATLAB code are given, so that every number and figure in this report can be regenerated.
+\end{abstract}
+
+\tableofcontents
+
+%==========================================================================
+\section{Model}\label{sec:model}
+
+The population is divided into susceptible $S$, exposed $E$, infectious $I$ and recovered $R$ individuals, plus a counter $D$ of cumulative deaths caused by the disease. The system is
+\begin{align}
+\frac{\dd S}{\dd t} &= \Lambda - \beta\,\frac{S\,I}{N} - \mu S, \label{eq:S}\\
+\frac{\dd E}{\dd t} &= \beta\,\frac{S\,I}{N} - (\sigma+\mu)E, \label{eq:E}\\
+\frac{\dd I}{\dd t} &= \sigma E - (\gamma+\delta+\mu)I, \label{eq:I}\\
+\frac{\dd R}{\dd t} &= \gamma I - \mu R, \label{eq:R}\\
+\frac{\dd D}{\dd t} &= \delta I, \label{eq:D}
+\end{align}
+with the living population
+\begin{equation}
+N(t)=S(t)+E(t)+I(t)+R(t). \label{eq:N}
+\end{equation}
+People who died of the disease leave the population, so $D$ is \emph{not} part of $N$. Adding Eqs.~\eqref{eq:S}--\eqref{eq:R} gives
+\begin{equation}
+\frac{\dd N}{\dd t}=\Lambda-\mu N-\delta I \;\le\; \Lambda-\mu N,
+\end{equation}
+hence $N(t)\le \Lambda/\mu$ for all $t\ge 0$ whenever $N(0)\le\Lambda/\mu$.
+
+\begin{table}[htbp]
+\centering
+\caption{Parameters of the model.}
+\begin{tabular}{lll}
+\toprule
+Symbol & Meaning & Unit \\
+\midrule
+$\beta$ & transmission rate (contact rate $\times$ infection probability) & day$^{-1}$ \\
+$\sigma$ & rate at which exposed individuals become infectious & day$^{-1}$ \\
+$\gamma$ & recovery rate & day$^{-1}$ \\
+$\delta$ & disease-induced death rate & day$^{-1}$ \\
+$\mu$ & natural death rate & day$^{-1}$ \\
+$\Lambda$ & recruitment (inflow) into $S$ & persons day$^{-1}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Basic reproduction number}
+At the disease-free state $(S,E,I,R)=(\Lambda/\mu,0,0,0)$ the new-infection and transition matrices of the infected compartments $(E,I)$ are
+\begin{equation}
+F=\begin{pmatrix}0&\beta\\0&0\end{pmatrix},\qquad
+V=\begin{pmatrix}\sigma+\mu&0\\-\sigma&\gamma+\delta+\mu\end{pmatrix},
+\end{equation}
+and the next-generation matrix gives
+\begin{equation}
+\Rzero=\rho\!\left(FV^{-1}\right)=\frac{\beta\,\sigma}{(\sigma+\mu)(\gamma+\delta+\mu)}. \label{eq:R0}
+\end{equation}
+
+%==========================================================================
+\section{Data}\label{sec:data}
+
+The data file \texttt{hubei\_COVID19\_dataset.txt} is a plain numeric text file with no header and four columns, one row per day:
+\begin{center}
+\texttt{day} \quad \texttt{confirmed} \quad \texttt{deaths} \quad \texttt{recovered}
+\end{center}
+Let $t_1<\dots<t_n$ be the observation days, $C_i$ the cumulative confirmed cases, $D_i$ the cumulative deaths and $Q_i$ the cumulative recovered cases. Two series are fitted:
+\begin{equation}
+I_i^{\mathrm{obs}} = C_i - D_i - Q_i \quad\text{(active cases)},\qquad
+D_i^{\mathrm{obs}} = D_i \quad\text{(cumulative deaths)}. \label{eq:data}
+\end{equation}
+The daily observations cover $t=0,\dots,82$ in the figures of this report. The recovered series $Q_i$ is used only to build $I_i^{\mathrm{obs}}$; it is not fitted directly.
+
+\textbf{Why deaths are fitted together with active cases.} Active cases alone constrain only the sum $\gamma+\delta$ (both leave the class $I$), so $\gamma$ and $\delta$ cannot be separated. Because $\dd D/\dd t=\delta I$ ties $\delta$ directly to the deaths series, fitting $D$ as well makes $\delta$ identifiable.
+
+%==========================================================================
+\section{Fixed quantities}\label{sec:fixed}
+
+All initial conditions and demographic parameters are fixed; none of them is estimated.
+
+\begin{table}[htbp]
+\centering
+\caption{Fixed initial conditions and demographic parameters.}
+\begin{tabular}{llr}
+\toprule
+Quantity & Value & Comment \\
+\midrule
+$N(0)$ & $1\,380\,000$ & total initial population \\
+$E(0)$ & $8\,500$ & fixed \\
+$I(0)$ & $399$ & fixed \\
+$R(0)$ & $28$ & fixed \\
+$D(0)$ & $17$ & observed deaths on the first day \\
+$S(0)$ & $1\,371\,073$ & $=N(0)-E(0)-I(0)-R(0)$ \\
+$\mu$ & $1/(76\cdot 365)=3.60490267\times10^{-5}$ day$^{-1}$ & mean lifetime 76 years \\
+$\Lambda$ & $500$ persons day$^{-1}$ & fixed \\
+$\Lambda/\mu$ & $13\,870\,000$ & upper bound for $N(t)$; $N(0)\le \Lambda/\mu$ holds \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The state vector is $\mathbf y=(S,E,I,R,D)^{\top}$ and
+\begin{equation}
+\mathbf y(0)=\mathbf y_0=(1\,371\,073,\;8\,500,\;399,\;28,\;17)^{\top}.
+\end{equation}
+(The symbol $R(0)$ is the initial recovered count; the reproduction number is written $\Rzero$.)
+
+%==========================================================================
+\section{Parameter estimation}\label{sec:estimation}
+
+\subsection{Parameters, bounds and starting values}
+The vector of estimated parameters is $\bth=(\beta,\sigma,\gamma,\delta)$ with box constraints
+\begin{equation}
+\bth_{\mathrm{lb}}=(0.01,\;0.01,\;0.01,\;10^{-8}),\qquad
+\bth_{\mathrm{ub}}=(2,\;1,\;1,\;0.1).
+\end{equation}
+The first starting point is $\bth^{(1)}_0=(1.248,\;0.546,\;0.603,\;0.065)$, the values of the reference model; for these values Eq.~\eqref{eq:R0} gives $\Rzero=1.868$. Starting points $2,\dots,30$ are drawn uniformly at random inside the box (seed \texttt{rng(1)}).
+
+\subsection{Objective function}
+Let $I(t;\bth)$ and $D(t;\bth)$ be the third and fifth components of the solution of Eqs.~\eqref{eq:S}--\eqref{eq:D} with $\mathbf y(0)=\mathbf y_0$. The two series are put on a $0$--$1$ scale by their own maxima,
+\begin{equation}
+w_I=\max_i I_i^{\mathrm{obs}},\qquad w_D=\max_i D_i^{\mathrm{obs}},
+\end{equation}
+so that deaths (maximum about $3\times10^{3}$) are not ignored next to active cases (maximum about $5\times10^{4}$). The estimate is
+\begin{equation}
+\hat{\bth}=\arg\min_{\bth_{\mathrm{lb}}\le\bth\le\bth_{\mathrm{ub}}} J(\bth),\qquad
+J(\bth)=\sum_{i=1}^{n}\left(\frac{I(t_i;\bth)-I_i^{\mathrm{obs}}}{w_I}\right)^{2}
++\sum_{i=1}^{n}\left(\frac{D(t_i;\bth)-D_i^{\mathrm{obs}}}{w_D}\right)^{2}. \label{eq:J}
+\end{equation}
+In the code the model returns the stacked vector $\big(I(t_i)/w_I\big)_{i}\,\|\,\big(D(t_i)/w_D\big)_{i}\in\mathbb R^{2n}$ and \texttt{lsqcurvefit} minimises the squared distance to the stacked scaled data, which is exactly Eq.~\eqref{eq:J}.
+
+\subsection{Numerical settings}
+\begin{itemize}[nosep]
+\item ODE solver: \texttt{ode45}, \texttt{RelTol}\,$=$\,\texttt{AbsTol}\,$=10^{-8}$, solution requested at the observation days.
+\item Optimiser: \texttt{lsqcurvefit} with \texttt{FunctionTolerance}, \texttt{StepTolerance}, \texttt{OptimalityTolerance} all $10^{-10}$; \texttt{MaxFunctionEvaluations}\,$=10\,000$; \texttt{MaxIterations}\,$=2\,000$.
+\item Multi-start: $30$ starts; the start with the smallest $J$ is kept.
+\end{itemize}
+
+\subsection{Results}
+\begin{table}[htbp]
+\centering
+\caption{Estimated parameters (best of 30 starts) and the starting values of the reference model.}
+\label{tab:est}
+\begin{tabular}{lrr}
+\toprule
+Parameter & Start (reference) & Estimate $\hat{\bth}$ \\
+\midrule
+$\beta$  & 1.248 & 0.96334477 \\
+$\sigma$ & 0.546 & 0.52145587 \\
+$\gamma$ & 0.603 & 0.61472729 \\
+$\delta$ & 0.065 & 0.00233042 \\
+$\gamma+\delta$ & 0.668 & 0.61705771 \\
+$\Rzero$ & 1.868 & 1.560992 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Goodness of fit at $\hat{\bth}$ (residuals in original units).}
+\label{tab:fit}
+\begin{tabular}{lrr}
+\toprule
+ & Active cases $I$ & Deaths $D$ \\
+\midrule
+RMSE & 2967.91 & 221.34 \\
+MAE  & 2339.98 & 169.30 \\
+\bottomrule
+\end{tabular}
+
+\smallskip
+Weighted SSE $J(\hat{\bth})=0.67712696$. Final deaths: observed $3221$, model $3323.8$.
+\end{table}
+
+\textbf{Multi-start convergence.} All $30$ of $30$ starts reached an objective within $1\%$ of the best. They also agree on the parameters: $\beta\in[0.963344,\,0.963346]$, $\sigma\in[0.521455,\,0.521457]$, $\gamma\in[0.614727,\,0.614728]$, $\delta\in[0.002330,\,0.002330]$. No estimate lies on a bound.
+
+\textbf{Derived quantities.} $1/\sigma=1.92$ days, $1/(\gamma+\delta+\mu)=1.62$ days and $\delta/(\gamma+\delta)=0.378\%$.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\textwidth]{fig_resid.png}
+\caption{Residuals (data minus model) for active cases (top) and cumulative deaths (bottom).}
+\label{fig:resid}
+\end{figure}
+
+%==========================================================================
+\section{Monte Carlo uncertainty quantification}\label{sec:mc}
+
+\subsection{Method}
+The idea is to create many synthetic data sets that look like the real one, re-estimate the parameters on each, and read the uncertainty from the spread of the estimates.
+
+Let $\hat{\mathbf y}=\big(I(t_i;\hat{\bth})/w_I\big)_{i}\,\|\,\big(D(t_i;\hat{\bth})/w_D\big)_{i}$ be the scaled best-fit curve and
+\begin{equation}
+e^{I}_i=\frac{I_i^{\mathrm{obs}}-I(t_i;\hat{\bth})}{w_I}-\overline{e^{I}},\qquad
+e^{D}_i=\frac{D_i^{\mathrm{obs}}-D(t_i;\hat{\bth})}{w_D}-\overline{e^{D}}
+\end{equation}
+the \emph{centred} scaled residuals. For $k=1,\dots,n_{\mathrm{MC}}$:
+\begin{enumerate}[nosep]
+\item \textbf{Resample days} (circular block bootstrap, block length $L$). Draw $\lceil n/L\rceil$ block starts $s_b$ uniformly from $\{1,\dots,n\}$ and form the index list
+\begin{equation}
+\big((s_b+l-2)\bmod n\big)+1,\qquad l=1,\dots,L,
+\end{equation}
+block after block, truncated to length $n$. Blocks of consecutive days keep the day-to-day correlation of the residuals; $L=1$ is the ordinary bootstrap.
+\item \textbf{Synthetic data.} Use the \emph{same} index list for both series, so the correlation between the $I$ and $D$ residuals is kept:
+\begin{equation}
+\mathbf y^{*(k)}=\hat{\mathbf y}+\big(e^{I}_{\mathrm{idx}}\,\|\,e^{D}_{\mathrm{idx}}\big).
+\end{equation}
+(Alternative \texttt{'parametric'}: independent Gaussian noise $\mathcal N(0,s_I^2)$ and $\mathcal N(0,s_D^2)$, with $s_I,s_D$ the standard deviations of $e^I,e^D$.)
+\item \textbf{Re-estimate.} Solve Eq.~\eqref{eq:J} with $\mathbf y^{*(k)}$ in place of the data, same bounds and options, starting at $\hat{\bth}$. A replicate is accepted if \texttt{lsqcurvefit} returns a positive exit flag and finite values; this gives $\bth^{*(k)}$.
+\end{enumerate}
+From the accepted replicates:
+\begin{itemize}[nosep]
+\item mean, standard deviation, coefficient of variation $\mathrm{CV}=100\,\mathrm{sd}/|\mathrm{mean}|$;
+\item the $95\%$ percentile interval $[q_{2.5},\,q_{97.5}]$ (linear interpolation between order statistics);
+\item the same statistics for $\gamma+\delta$ and for $\Rzero^{*(k)}=\beta^*\sigma^*/\big((\sigma^*+\mu)(\gamma^*+\delta^*+\mu)\big)$;
+\item the Pearson correlation matrix of $\bth^*$ and the fraction of replicates ending on a bound;
+\item \textbf{Confidence band of a curve.} Solve the model for every $\bth^{*(k)}$ on a grid of $500$ times and take pointwise $2.5\%$ and $97.5\%$ percentiles (parameter uncertainty only);
+\item \textbf{Prediction band.} Add to each simulated curve a residual drawn at random from the centred residuals (in original units), clip at zero, and take pointwise percentiles (parameter uncertainty plus observation noise).
+\end{itemize}
+
+\subsection{Settings used}
+$n_{\mathrm{MC}}=500$, method \texttt{'bootstrap'}, $L=7$ days, $\alpha=0.05$, serial loop. Run time $27.1$\,s; $500$ of $500$ replicates converged.
+
+\subsection{Results}
+\begin{table}[htbp]
+\centering
+\caption{Monte Carlo summary ($500$ replicates, $95\%$ percentile intervals).}
+\label{tab:mc}
+\begin{tabular}{lrrrrrr}
+\toprule
+Quantity & Estimate & MC mean & MC sd & CI lower & CI upper & CV (\%) \\
+\midrule
+$\beta$        & 0.963345 & 0.989945 & 0.170727 & 0.756315 & 1.417422 & 17.25 \\
+$\sigma$       & 0.521456 & 0.530753 & 0.117309 & 0.320966 & 0.781991 & 22.10 \\
+$\gamma$       & 0.614727 & 0.620393 & 0.063422 & 0.519041 & 0.770738 & 10.22 \\
+$\delta$       & 0.002330 & 0.002326 & 0.000105 & 0.002140 & 0.002535 & 4.52 \\
+$\gamma+\delta$& 0.617058 & 0.622719 & 0.063487 & 0.521338 & 0.773270 & 10.20 \\
+$\Rzero$       & 1.560992 & 1.579747 & 0.102630 & 1.442487 & 1.832434 & 6.50 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Fraction of replicates ending on a bound: $\beta$ $0.4\%$, $\sigma$ $0.2\%$, $\gamma$ $0\%$, $\delta$ $0\%$.
+
+\begin{table}[htbp]
+\centering
+\caption{Correlation matrix of the Monte Carlo parameter estimates.}
+\label{tab:corr}
+\begin{tabular}{lrrrr}
+\toprule
+ & $\beta$ & $\sigma$ & $\gamma$ & $\delta$ \\
+\midrule
+$\beta$  & 1.0000  & $-0.9012$ & 0.9813  & 0.5294 \\
+$\sigma$ & $-0.9012$ & 1.0000  & $-0.9239$ & $-0.4650$ \\
+$\gamma$ & 0.9813  & $-0.9239$ & 1.0000  & 0.6201 \\
+$\delta$ & 0.5294  & $-0.4650$ & 0.6201  & 1.0000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.82\textwidth]{fig_active.png}
+\caption{Active cases: data (bars), best fit (red line), $95\%$ confidence band from parameter uncertainty (dark) and $95\%$ prediction band (light). The title gives $\Rzero$ with its $95\%$ interval.}
+\label{fig:active}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.82\textwidth]{fig_deaths.png}
+\caption{Cumulative deaths with the same bands. The title gives $\delta$ with its $95\%$ interval.}
+\label{fig:deaths}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.82\textwidth]{fig_comp.png}
+\caption{All five compartments with the $95\%$ confidence band. The exposed class $E$ is the least constrained; $I$ and $D$ are tightly determined.}
+\label{fig:comp}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.82\textwidth]{fig_hist.png}
+\caption{Monte Carlo distributions of $\beta,\sigma,\gamma,\delta,\gamma+\delta$ and $\Rzero$. Red line: best-fit estimate; dashed lines: $95\%$ interval.}
+\label{fig:hist}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.92\textwidth]{fig_pairs.png}
+\caption{Pairwise scatter plots of the $500$ Monte Carlo parameter estimates (histograms on the diagonal). The pairs $(\beta,\gamma)$ and $(\beta,\sigma)$ lie along narrow curved ridges, so these parameters move together; $\delta$ is only loosely related to the others. The few points near $\beta=2$ are replicates that reached the upper bound.}
+\label{fig:pairs}
+\end{figure}
+
+%==========================================================================
+\section{Discussion and limitations}
+
+\begin{itemize}
+\item \textbf{Identifiability.} $\delta$ is well determined ($\mathrm{CV}=4.5\%$) because the deaths series fixes it. $\beta$, $\sigma$ and $\gamma$ are individually less certain ($\mathrm{CV}$ $17\%$, $22\%$, $10\%$) and strongly correlated ($\rho(\beta,\gamma)=0.98$, $\rho(\sigma,\gamma)=-0.92$, $\rho(\beta,\sigma)=-0.90$). The data fix certain combinations of them better than each one alone, which is why $\Rzero$ (a combination) has a smaller CV ($6.5\%$). Figure~\ref{fig:pairs} shows that the relation between $\beta$ and $\gamma$ (and between $\beta$ and $\sigma$) is a narrow \emph{curved} ridge, not a round cloud, so a single correlation number understates how tightly they are linked.
+\item \textbf{Skewness.} The intervals of $\beta,\sigma,\gamma$ are not symmetric about the estimate (for $\beta$: $0.21$ below, $0.45$ above). Percentile intervals are reported as they are, with no bias correction.
+\item \textbf{Systematic residuals.} The residuals in Figure~\ref{fig:resid} are not random: active cases are over-predicted early (days about $1$--$21$) and under-predicted later, and deaths are under-predicted around the peak and slightly over-predicted at the end. This points to model misspecification. The bootstrap intervals measure sampling variability of the estimator under the model, not model error.
+\item \textbf{Conditional on fixed values.} The intervals are conditional on the fixed $N(0)$, $E(0)$, $I(0)$, $R(0)$, $\mu$ and $\Lambda$. In particular $E(0)=8500$ is not observed, and the width of the $E(t)$ band in Figure~\ref{fig:comp} shows how weakly $E$ is constrained. Uncertainty in the fixed values is not propagated.
+\item \textbf{Meaning of the fitted rates.} The estimates imply a mean time of $1.92$ days in $E$ and $1.62$ days in $I$. The class $I$ is fitted to \emph{reported active cases}, which depends on testing and reporting, so $I$ and $R$ should not be read as literal biological infectious and recovered classes. The recovered column of the data is not fitted, and the model's $R(t)$ (about $8.7\times10^{5}$ at the end, Figure~\ref{fig:comp}) should be compared with it before $R(t)$ is interpreted.
+\item \textbf{Prediction band.} The prediction band adds independent residual noise at every time point, so it is only an approximate picture of observation error.
+\end{itemize}
+
+%==========================================================================
+\section{How to reproduce the results}\label{sec:repro}
+
+\begingroup\sloppy
+\begin{enumerate}
+\item \textbf{Software.} MATLAB R2018b or later (for \texttt{yline}/\texttt{xline}), with the Optimization Toolbox (\texttt{lsqcurvefit}, \texttt{optimoptions}). The Parallel Computing Toolbox is optional ($n_{\mathrm{Workers}}>0$).
+\item \textbf{Files.} Put \texttt{Hubei\_SEIR\_IC\_Estimation.m} (Appendix~\ref{app:code}) and the data file \texttt{hubei\_COVID19\_dataset.txt} (Section~\ref{sec:data}) in the same folder (in the GitHub repository this is the folder \texttt{code/}).
+\item \textbf{Run.} In the MATLAB command window type \texttt{Hubei\_SEIR\_IC\_Estimation}. The script clears the screen, sets \texttt{rng(1)}, runs the $30$-start fit and prints the values of Tables~\ref{tab:est} and~\ref{tab:fit}. It then runs the Monte Carlo, prints the values of Tables~\ref{tab:mc} and~\ref{tab:corr}, and draws seven MATLAB figures, listed in Table~\ref{tab:figmap}.
+\item \textbf{Settings to change.} In section~13 of the code: \texttt{nMC} (number of replicates), \texttt{mcMethod} (\texttt{'bootstrap'} or \texttt{'parametric'}), \texttt{blockLen}, \texttt{alphaCI}, \texttt{nWorkers}.
+\item \textbf{Reproducibility.} Both the multi-start and the bootstrap use the default MATLAB random generator seeded by \texttt{rng(1)}, so a rerun with the same MATLAB version gives the same numbers; other versions or a parallel run can change the last digits of the Monte Carlo statistics.
+\end{enumerate}
+\endgroup
+
+\begin{table}[htbp]
+\centering
+\caption{MATLAB figures produced by the script and where they appear in this report.}
+\label{tab:figmap}
+\begin{tabular}{lll}
+\toprule
+MATLAB figure & Content & In this report \\
+\midrule
+1 & active cases with bands & Fig.~\ref{fig:active} \\
+2 & cumulative deaths with bands & Fig.~\ref{fig:deaths} \\
+3 & residuals & Fig.~\ref{fig:resid} \\
+4 & compartments with bands & Fig.~\ref{fig:comp} \\
+5 & multi-start SSE & not shown \\
+6 & Monte Carlo histograms & Fig.~\ref{fig:hist} \\
+7 & pairwise scatter & Fig.~\ref{fig:pairs} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section*{References}
+\begin{enumerate}[label={[\arabic*]},nosep]
+\item M.~Ali, S.~T.~H.~Shah, M.~Imran and A.~Khan, The role of asymptomatic class, quarantine and isolation in the transmission of COVID-19, \emph{Journal of Biological Dynamics} 14(1):389--408, 2020. doi:10.1080/17513758.2020.1773000.
+\item B.~Efron and R.~J.~Tibshirani, \emph{An Introduction to the Bootstrap}, Chapman \& Hall, 1993.
+\item H.~R.~K\"unsch, The jackknife and the bootstrap for general stationary observations, \emph{Annals of Statistics} 17(3):1217--1241, 1989.
+\item D.~N.~Politis and J.~P.~Romano, A circular block-resampling procedure for stationary data, in R.~LePage and L.~Billard (eds.), \emph{Exploring the Limits of Bootstrap}, Wiley, 1992, pp.~263--270.
+\item L.~F.~Shampine and M.~W.~Reichelt, The MATLAB ODE Suite, \emph{SIAM Journal on Scientific Computing} 18(1):1--22, 1997.
+\end{enumerate}
+
+%==========================================================================
+\appendix
+\section{Complete MATLAB code}\label{app:code}
+
+The file \texttt{Hubei\_SEIR\_IC\_Estimation.m} performs the parameter estimation (sections 1--12), the Monte Carlo uncertainty quantification (section 13) and all figures (sections 14--20).
+
+\lstinputlisting{../code/Hubei_SEIR_IC_Estimation.m}
+
+\end{document}
